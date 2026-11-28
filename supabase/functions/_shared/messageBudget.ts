@@ -45,3 +45,70 @@ export async function remainingMessages(
   }
   return Math.max(0, limit - (count ?? 0));
 }
+
+export interface Shortfall {
+  /** Messages the post needs to reach every follower. */
+  needed: number;
+  /** Messages the publisher has left this month. */
+  remaining: number;
+  followers: number;
+}
+
+/**
+ * Null when the post fits the month's budget, otherwise what was missing.
+ *
+ * ALL OR NOTHING: a post that cannot reach everyone is not sent to anyone. The
+ * alternative — sending to the first few followers and silently dropping the
+ * rest — leaves some people with a post others never saw, and the publisher
+ * with no idea it happened. `messagesEach` is 1 for a collage and one per photo
+ * for the fallback; a null `remaining` means no budget applies.
+ */
+export function budgetShortfall(
+  remaining: number | null,
+  followers: number,
+  messagesEach: number,
+): Shortfall | null {
+  if (remaining == null) return null;
+  const needed = followers * Math.max(1, messagesEach);
+  return needed > remaining ? { needed, remaining, followers } : null;
+}
+
+/** Thrown BEFORE anything is saved or sent, so the caller can alert and publish nothing. */
+export class PlanLimitError extends Error {
+  constructor(readonly shortfall: Shortfall) {
+    super(`Not enough WhatsApp messages left this month (${shortfall.remaining} left, ${shortfall.needed} needed)`);
+    this.name = 'PlanLimitError';
+  }
+}
+
+/** The push that tells a publisher their post was held back, and why. */
+export function planLimitPushContent(s: Shortfall): { title: string; body: string } {
+  const people = `${s.followers} follower${s.followers === 1 ? '' : 's'}`;
+  const left = s.remaining <= 0 ? 'you have no messages left this month' : `you have ${s.remaining} message${s.remaining === 1 ? '' : 's'} left this month`;
+  return {
+    title: "Your post wasn't sent",
+    body: `Reaching your ${people} takes ${s.needed} message${s.needed === 1 ? '' : 's'}, but ${left}. Nothing was sent. Upgrade your plan or remove followers, then post again.`,
+  };
+}
+
+/**
+ * Best-effort EARLY check, used to warn the publisher before they are even asked
+ * to approve a post that could not be sent. Assumes one message per follower (a
+ * collage); `publishBatch` re-checks with the real cost and stays authoritative.
+ */
+export async function earlyShortfall(
+  supabase: SupabaseClient,
+  publisherId: string,
+  now: Date = new Date(),
+  enforced: boolean = plansEnforced(),
+): Promise<Shortfall | null> {
+  const remaining = await remainingMessages(supabase, publisherId, now, enforced);
+  if (remaining == null) return null;
+  const { count, error } = await supabase
+    .from('subscribers')
+    .select('id', { count: 'exact', head: true })
+    .eq('publisher_id', publisherId)
+    .eq('status', 'active');
+  if (error != null) return null;
+  return budgetShortfall(remaining, count ?? 0, 1);
+}

@@ -14,8 +14,7 @@ import { credsFromEnv, sendBatch, sendWhatsApp, sendWhatsAppTemplate, TwilioSend
 import { logAcceptedSend, logRejectedSend, markSubscriberUnreachable } from './messageLog.ts';
 import { buildPostTemplate } from './postTemplate.ts';
 import { collageUrl } from './collage.ts';
-import { remainingMessages } from './messageBudget.ts';
-import { recipientsWithinBudget } from '../../../src/domain/services/plans.ts';
+import { budgetShortfall, PlanLimitError, remainingMessages } from './messageBudget.ts';
 import { savePostGallery } from './postGallery.ts';
 import { composeAutoPostBody } from '../../../src/domain/services/notificationBody.ts';
 import { publisherIdentity } from './publisher.ts';
@@ -37,10 +36,8 @@ export interface PublishablePhoto {
 export interface PublishResult {
   postingId: string;
   photoCount: number;
-  /** Followers the message actually went to. */
+  /** Followers the message went to. */
   subscriberCount: number;
-  /** Followers left out because the publisher's plan has no messages left this month (issue #252). */
-  skippedByPlan: number;
 }
 
 /**
@@ -78,8 +75,28 @@ export async function publishBatch(
   },
 ): Promise<PublishResult> {
   const { publisherId, photos, place, postingId, now } = options;
-  const { name, phone } = await publisherIdentity(supabase, publisherId);
   const urls = photos.map(p => p.url);
+  const collage = collageUrl(urls);
+
+  const { data: subs } = await supabase
+    .from('subscribers')
+    .select('contact_handle')
+    .eq('publisher_id', publisherId)
+    .eq('status', 'active');
+  const subscribers = (subs ?? []) as { contact_handle: string }[];
+
+  // The month's message budget (issue #252), checked BEFORE anything is saved
+  // or sent: a post that cannot reach every follower is held back whole, and the
+  // caller alerts the publisher. A collage costs one message per follower, the
+  // per-photo fallback one per photo. Null budget = enforcement off.
+  const shortfall = budgetShortfall(
+    await remainingMessages(supabase, publisherId, now),
+    subscribers.length,
+    collage != null ? 1 : urls.length,
+  );
+  if (shortfall != null) throw new PlanLimitError(shortfall);
+
+  const { name, phone } = await publisherIdentity(supabase, publisherId);
 
   // The posting id goes onto the gallery row too, so trashing this post later
   // hides it from followers and not just from the publisher's own feed.
@@ -98,12 +115,6 @@ export async function publishBatch(
     place,
   );
 
-  const { data: subs } = await supabase
-    .from('subscribers')
-    .select('contact_handle')
-    .eq('publisher_id', publisherId)
-    .eq('status', 'active');
-  const allSubscribers = (subs ?? []) as { contact_handle: string }[];
 
   const recordAccepted = async (contactHandle: string, sid: string | null): Promise<void> => {
     if (sid != null) await logAcceptedSend(supabase, { sid, publisherId, contactHandle });
@@ -112,19 +123,6 @@ export async function publishBatch(
     await logRejectedSend(supabase, { publisherId, contactHandle, error: err });
     await markSubscriberUnreachable(supabase, publisherId, contactHandle);
   };
-
-  const collage = collageUrl(urls);
-
-  // The month's message budget (issue #252). A collage costs one message per
-  // follower, the per-photo fallback one per photo; a follower is never
-  // half-served. Null budget = enforcement off, everyone is sent to.
-  const remaining = await remainingMessages(supabase, publisherId, now);
-  const reachable = recipientsWithinBudget(remaining, allSubscribers.length, collage != null ? 1 : urls.length);
-  const subscribers = allSubscribers.slice(0, reachable);
-  const skippedByPlan = allSubscribers.length - subscribers.length;
-  if (skippedByPlan > 0) {
-    console.warn(`publishBatch: ${publisherId} out of plan messages — skipping ${skippedByPlan}/${allSubscribers.length} followers`);
-  }
 
   // Approved template (works out-of-session); same for every subscriber since
   // the variables don't depend on the recipient. Null → free-form fallback.
@@ -180,5 +178,5 @@ export async function publishBatch(
   console.log(
     `publishBatch: ${publisherId} — ${photos.length} photos to ${subscribers.length} subscribers as ${postingId} (${now.toISOString()})`,
   );
-  return { postingId, photoCount: photos.length, subscriberCount: subscribers.length, skippedByPlan };
+  return { postingId, photoCount: photos.length, subscriberCount: subscribers.length };
 }

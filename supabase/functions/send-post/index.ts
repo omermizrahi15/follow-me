@@ -24,7 +24,7 @@ import {
   whatsappSafeMediaUrl,
   TwilioSendError,
 } from '../../../src/infrastructure/notifiers/twilioClient.ts';
-import { remainingMessages } from '../_shared/messageBudget.ts';
+import { budgetShortfall, remainingMessages } from '../_shared/messageBudget.ts';
 import { logAcceptedSend, logRejectedSend, markSubscriberUnreachable } from '../_shared/messageLog.ts';
 import { buildPostTemplate } from '../_shared/postTemplate.ts';
 import { composeAutoPostBody } from '../../../src/domain/services/notificationBody.ts';
@@ -49,11 +49,33 @@ function json(body: unknown, status = 200): Response {
 Deno.serve(async req => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
-  let body: { publisherId?: string; to?: string; mediaUrls?: string[]; place?: string; postingId?: string };
+  let body: {
+    publisherId?: string;
+    to?: string;
+    mediaUrls?: string[];
+    place?: string;
+    postingId?: string;
+    preflight?: boolean;
+    followers?: number;
+    messagesEach?: number;
+  };
   try {
     body = await req.json();
   } catch {
     return json({ error: 'Invalid JSON' }, 400);
+  }
+
+  // Preflight (issue #252): would a post to `followers` people fit the month's
+  // message budget? Sends nothing. The app asks BEFORE uploading, so a post the
+  // plan cannot afford is held back whole and the publisher hears about it.
+  if (body.preflight === true) {
+    const followers = Number(body.followers);
+    const messagesEach = Number(body.messagesEach ?? 1);
+    if (!body.publisherId || !Number.isFinite(followers) || followers < 0 || !Number.isFinite(messagesEach)) {
+      return json({ error: 'publisherId and followers are required' }, 400);
+    }
+    const shortfall = budgetShortfall(await remainingMessages(supabase, body.publisherId), followers, messagesEach);
+    return shortfall == null ? json({ ok: true }) : json({ reason: 'plan_limit', ...shortfall }, 429);
   }
 
   const validation = validateSendPost(body);

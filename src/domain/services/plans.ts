@@ -28,10 +28,6 @@ export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
 /** The entitlement id configured in RevenueCat that unlocks {@link PlanId} `plus`. */
 export const PLUS_ENTITLEMENT = 'plus';
 
-/** The one-time history-backfill pack: its App Store product id and the AI photos it adds. */
-export const BACKFILL_PACK_PRODUCT_ID = 'follow_me_backfill_pack';
-export const BACKFILL_PACK_PHOTOS = 3000;
-
 export function limitsFor(plan: PlanId): PlanLimits {
   return PLANS[plan];
 }
@@ -61,22 +57,4 @@ function laterThan(iso: string | null, now: Date): boolean {
 export function planFromSubscription(sub: SubscriptionFacts | null, now: Date): PlanId {
   if (sub == null || sub.entitlement !== PLUS_ENTITLEMENT) return 'none';
   return laterThan(sub.expiresAt, now) || laterThan(sub.graceExpiresAt, now) ? 'plus' : 'none';
-}
-
-/**
- * How many of `recipients` a send may reach without exceeding the month's
- * message budget.
- *
- * `remaining` null means no budget applies (enforcement off) — everyone gets it.
- * `messagesEach` is how many messages one recipient costs (a collage is 1, the
- * per-photo fallback is one per photo), so a recipient is never half-served.
- */
-export function recipientsWithinBudget(
-  remaining: number | null,
-  recipients: number,
-  messagesEach: number,
-): number {
-  if (remaining == null) return recipients;
-  const each = Math.max(1, messagesEach);
-  return Math.max(0, Math.min(recipients, Math.floor(remaining / each)));
 }

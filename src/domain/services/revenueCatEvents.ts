@@ -35,10 +35,7 @@ export interface SubscriptionUpdate {
 }
 
 const ENTITLEMENT = 'plus';
-/** App Store product id and size of the one-time history-backfill pack (mirrors plans.ts). */
-const BACKFILL_PACK_PRODUCT_ID = 'follow_me_backfill_pack';
-const BACKFILL_PACK_PHOTOS = 3000;
-// A one-time purchase is NOT a subscription: it must never grant Plus.
+// A one-time purchase (NON_RENEWING_PURCHASE) is NOT a subscription: it must never grant Plus.
 const GRANTING = new Set(['INITIAL_PURCHASE', 'RENEWAL', 'PRODUCT_CHANGE', 'UNCANCELLATION']);
 const HANDLED = new Set([...GRANTING, 'CANCELLATION', 'BILLING_ISSUE', 'EXPIRATION']);
 
@@ -74,20 +71,4 @@ export function applyRevenueCatEvent(
     default:
       return { ...common, graceExpiresAt: null, autoRenew: true };
   }
-}
-
-export interface CreditGrant {
-  readonly userId: string;
-  /** RevenueCat's event id: the idempotency key, so a redelivered event grants once. */
-  readonly eventId: string;
-  readonly photos: number;
-}
-
-/** AI credits a backfill-pack purchase grants, or null when the event is not one. */
-export function creditGrantFromEvent(event: RevenueCatEvent): CreditGrant | null {
-  if (event.type !== 'NON_RENEWING_PURCHASE' || event.product_id !== BACKFILL_PACK_PRODUCT_ID) return null;
-  const userId = event.app_user_id;
-  if (userId == null || userId === '' || userId.startsWith('$RCAnonymousID')) return null;
-  if (event.id == null || event.id === '') return null;
-  return { userId, eventId: event.id, photos: BACKFILL_PACK_PHOTOS };
 }

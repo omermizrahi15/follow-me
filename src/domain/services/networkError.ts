@@ -1,5 +1,6 @@
 import type { ConnectionStatus } from '../entities/Connectivity';
 import { isUsable } from './connectivityCopy';
+import { MessageLimitError } from '../entities/MessageLimitError';
 
 /**
  * Saying what went wrong in words the user can act on (issue #145).
@@ -74,6 +75,13 @@ export function describeFailure(options: {
 }): FailureCopy {
   const { error, connection, title } = options;
   const action = 'Try again';
+
+  // A post held back by the plan is not a connectivity problem, and saying
+  // "check your connection" would send someone looking for a fault that is not
+  // there. It wins over every connection state for the same reason.
+  if (error instanceof MessageLimitError) {
+    return { title: "Your post wasn't sent", hint: error.message, action };
+  }
 
   if (connection === 'offline') {
     return {

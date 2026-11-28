@@ -22,6 +22,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { postingIdFor, publishBatch, twilioFromEnv, type PublishablePhoto } from '../_shared/publishBatch.ts';
+import { PlanLimitError, planLimitPushContent } from '../_shared/messageBudget.ts';
 import { resolveBatchPlace } from '../_shared/geocode.ts';
 import { isTokenDead, sendExpoPush } from '../_shared/expoPush.ts';
 import type { Coordinate } from '../../../src/domain/services/postingLocation.ts';
@@ -208,6 +209,17 @@ Deno.serve(async (req: Request) => {
       .from('approval_batches')
       .update({ posted_at: null, posting_id: null })
       .eq('batch_id', batchId);
+    // Not enough WhatsApp messages left this month (issue #252). Nothing was
+    // saved or sent; say exactly why instead of the generic failure.
+    if (err instanceof PlanLimitError) {
+      console.warn(`post-batch ${batchId} held back: ${err.message}`);
+      await pushToPublisher(userId, token, planLimitPushContent(err.shortfall), {
+        screen: 'ReviewSuggestion',
+        publisherId: userId,
+        batchId,
+      });
+      return json({ error: err.message, reason: 'plan_limit', ...err.shortfall }, 429);
+    }
     console.error(`post-batch ${batchId} failed:`, err);
     await pushToPublisher(userId, token, postFailedPushContent(), {
       screen: 'ReviewSuggestion',

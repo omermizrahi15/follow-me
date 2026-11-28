@@ -1,4 +1,4 @@
-import { BACKFILL_PACK_PHOTOS, BACKFILL_PACK_PRODUCT_ID, PLANS, PLUS_ENTITLEMENT, limitsFor, planFromSubscription, recipientsWithinBudget } from './plans';
+import { PLANS, PLUS_ENTITLEMENT, limitsFor, planFromSubscription } from './plans';
 
 const NOW = new Date('2026-11-06T12:00:00Z');
 const FUTURE = '2026-12-06T12:00:00Z';
@@ -64,31 +64,4 @@ import path from 'path';
 it('repeats the entitlement id in revenueCatEvents.ts (dual-runtime: cannot import it)', () => {
   const source = fs.readFileSync(path.join(__dirname, 'revenueCatEvents.ts'), 'utf8');
   expect(source).toContain(`const ENTITLEMENT = '${PLUS_ENTITLEMENT}'`);
-});
-
-describe('recipientsWithinBudget', () => {
-  it('serves everyone when no budget applies', () => {
-    expect(recipientsWithinBudget(null, 30, 1)).toBe(30);
-  });
-
-  it('serves nobody when the budget is spent', () => {
-    expect(recipientsWithinBudget(0, 30, 1)).toBe(0);
-    expect(recipientsWithinBudget(-5, 30, 1)).toBe(0);
-  });
-
-  it('trims to what is left, never above the recipient count', () => {
-    expect(recipientsWithinBudget(12, 30, 1)).toBe(12);
-    expect(recipientsWithinBudget(100, 30, 1)).toBe(30);
-  });
-
-  it('never half-serves a recipient who costs several messages', () => {
-    expect(recipientsWithinBudget(10, 30, 4)).toBe(2);
-    expect(recipientsWithinBudget(3, 30, 4)).toBe(0);
-  });
-});
-
-it('repeats the backfill pack constants in revenueCatEvents.ts (dual-runtime: cannot import them)', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'revenueCatEvents.ts'), 'utf8');
-  expect(source).toContain(`const BACKFILL_PACK_PRODUCT_ID = '${BACKFILL_PACK_PRODUCT_ID}'`);
-  expect(source).toContain(`const BACKFILL_PACK_PHOTOS = ${BACKFILL_PACK_PHOTOS}`);
 });

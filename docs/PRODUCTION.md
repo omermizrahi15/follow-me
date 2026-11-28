@@ -363,6 +363,8 @@ Flow: App Store → RevenueCat → `revenuecat-webhook` Edge Function → `subsc
 | `REVENUECAT_WEBHOOK_SECRET` | Edge Function secrets | Must equal the `Bearer …` Authorization header configured on the RevenueCat webhook |
 | `ENFORCE_PLAN_LIMITS` | classify-photos, send-post, auto-post, post-batch secrets | `true` turns on per-plan limits for AI photos (daily) and WhatsApp messages (monthly, counted from `message_logs`). **Off by default** so the server can ship before the paywall; flip it together with the paywall release. `CLASSIFY_DAILY_QUOTA`, if set, still overrides. |
 
+**Message cap is all-or-nothing.** A post that cannot reach every follower within the month's remaining messages is held back whole: nothing is uploaded, saved or sent, and the publisher is told (a push from `auto-post` / `post-batch`, an error in the app for a manual post, via a `send-post` preflight). Followers are never silently dropped.
+
 RevenueCat setup: `app_user_id` must be the Supabase user id, entitlement id `plus`, webhook URL `https://<project>.supabase.co/functions/v1/revenuecat-webhook`.
 
 ### App-side purchase variables (issue #252)

@@ -28,6 +28,7 @@ import { isAutoPostDue } from '../../../src/domain/services/autoPostSchedule.ts'
 import { windowStartMs } from '../../../src/domain/services/suggestionWindow.ts';
 import { credsFromEnv } from '../../../src/infrastructure/notifiers/twilioClient.ts';
 import { postingIdFor, publishBatch } from '../_shared/publishBatch.ts';
+import { earlyShortfall, PlanLimitError, planLimitPushContent, type Shortfall } from '../_shared/messageBudget.ts';
 import { galleryUrls, saveApprovalBatch } from '../_shared/approvalBatch.ts';
 import { resolveBatchPlace } from '../_shared/geocode.ts';
 import type { Coordinate } from '../../../src/domain/services/postingLocation.ts';
@@ -491,6 +492,19 @@ async function pushReminder(
 }
 
 /**
+ * Tells the publisher a post was held back because their plan has too few
+ * WhatsApp messages left this month (issue #252). Nothing was sent.
+ */
+async function pushPlanLimit(publisherId: string, token: string, shortfall: Shortfall): Promise<void> {
+  await deliver(
+    publisherId,
+    token,
+    { ...planLimitPushContent(shortfall), data: { screen: 'ReviewSuggestion' } },
+    'plan-limit',
+  );
+}
+
+/**
  * Silent push that wakes the app to sync its recent photos (issue #97).
  *
  * No title/body, so nothing is shown: `_contentAvailable` is Expo's spelling of
@@ -759,6 +773,15 @@ async function processApprovalPublisher(config: ConfigRow, now: Date): Promise<s
   // none were geotagged or the lookup fails; the push just omits the location then.
   const place = await resolveBatchPlace(coordsForAssets(rows, batchSelectedIds));
 
+  // Don't ask the publisher to approve a post that could not be sent: tell them
+  // now, instead of when they tap "Post now" (issue #252).
+  const blocked = await earlyShortfall(supabase, config.publisher_id, now);
+  if (blocked != null) {
+    await pushPlanLimit(config.publisher_id, token, blocked);
+    await stamp();
+    return 'held back (plan message limit)';
+  }
+
   await pushApprovalBatch(token, config.publisher_id, batchPayload, poolPayload, place);
   await stamp();
   return `pushed ${selectedBatch.length} photos (${poolPayload.length} in pool)`;
@@ -848,26 +871,39 @@ async function processAutoPublisher(config: ConfigRow, now: Date): Promise<strin
   const place = await resolveBatchPlace(coordsForAssets(rows, batch.map(b => b.assetId)));
 
   const candidateById = new Map(rows.map(r => [r.asset_id, r]));
-  const result = await publishBatch(supabase, TWILIO, {
-    publisherId: config.publisher_id,
-    photos: batch.map(b => {
-      const candidate = candidateById.get(b.assetId);
-      return {
-        id: b.assetId,
-        url: b.url,
-        createdAt: b.createdAt,
-        coordinate:
-          candidate?.latitude != null && candidate.longitude != null
-            ? { latitude: candidate.latitude, longitude: candidate.longitude }
-            : null,
-      };
-    }),
-    place,
-    postingId: postingIdFor('auto', config.publisher_id, now),
-    now,
-  });
+  let result: Awaited<ReturnType<typeof publishBatch>>;
+  try {
+    result = await publishBatch(supabase, TWILIO, {
+      publisherId: config.publisher_id,
+      photos: batch.map(b => {
+        const candidate = candidateById.get(b.assetId);
+        return {
+          id: b.assetId,
+          url: b.url,
+          createdAt: b.createdAt,
+          coordinate:
+            candidate?.latitude != null && candidate.longitude != null
+              ? { latitude: candidate.latitude, longitude: candidate.longitude }
+              : null,
+        };
+      }),
+      place,
+      postingId: postingIdFor('auto', config.publisher_id, now),
+      now,
+    });
+  } catch (err) {
+    // Not enough WhatsApp messages left this month (issue #252). publishBatch
+    // threw before saving or sending anything, so there is nothing to undo:
+    // tell the publisher, and stamp so the next attempt waits a full interval
+    // instead of re-alerting on every cron tick.
+    if (!(err instanceof PlanLimitError)) throw err;
+    console.warn(`auto-post ${config.publisher_id} held back: ${err.message}`);
+    await pushPlanLimit(config.publisher_id, config.expo_push_token ?? '', err.shortfall);
+    await stamp();
+    return 'held back (plan message limit)';
+  }
   await stamp();
-  return `posted ${result.photoCount} to ${result.subscriberCount} subscribers${result.skippedByPlan > 0 ? ` (${result.skippedByPlan} skipped: plan message limit)` : ''}`;
+  return `posted ${result.photoCount} to ${result.subscriberCount} subscribers`;
 }
 
 Deno.serve(async (req: Request) => {
