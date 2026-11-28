@@ -14,6 +14,7 @@ import { credsFromEnv, sendBatch, sendWhatsApp, sendWhatsAppTemplate, TwilioSend
 import { logAcceptedSend, logRejectedSend, markSubscriberUnreachable } from './messageLog.ts';
 import { buildPostTemplate } from './postTemplate.ts';
 import { collageUrl } from './collage.ts';
+import { budgetShortfall, PlanLimitError, remainingMessages } from './messageBudget.ts';
 import { savePostGallery } from './postGallery.ts';
 import { composeAutoPostBody } from '../../../src/domain/services/notificationBody.ts';
 import { publisherIdentity } from './publisher.ts';
@@ -35,6 +36,7 @@ export interface PublishablePhoto {
 export interface PublishResult {
   postingId: string;
   photoCount: number;
+  /** Followers the message went to. */
   subscriberCount: number;
 }
 
@@ -73,8 +75,28 @@ export async function publishBatch(
   },
 ): Promise<PublishResult> {
   const { publisherId, photos, place, postingId, now } = options;
-  const { name, phone } = await publisherIdentity(supabase, publisherId);
   const urls = photos.map(p => p.url);
+  const collage = collageUrl(urls);
+
+  const { data: subs } = await supabase
+    .from('subscribers')
+    .select('contact_handle')
+    .eq('publisher_id', publisherId)
+    .eq('status', 'active');
+  const subscribers = (subs ?? []) as { contact_handle: string }[];
+
+  // The month's message budget (issue #252), checked BEFORE anything is saved
+  // or sent: a post that cannot reach every follower is held back whole, and the
+  // caller alerts the publisher. A collage costs one message per follower, the
+  // per-photo fallback one per photo. Null budget = enforcement off.
+  const shortfall = budgetShortfall(
+    await remainingMessages(supabase, publisherId, now),
+    subscribers.length,
+    collage != null ? 1 : urls.length,
+  );
+  if (shortfall != null) throw new PlanLimitError(shortfall);
+
+  const { name, phone } = await publisherIdentity(supabase, publisherId);
 
   // The posting id goes onto the gallery row too, so trashing this post later
   // hides it from followers and not just from the publisher's own feed.
@@ -93,12 +115,6 @@ export async function publishBatch(
     place,
   );
 
-  const { data: subs } = await supabase
-    .from('subscribers')
-    .select('contact_handle')
-    .eq('publisher_id', publisherId)
-    .eq('status', 'active');
-  const subscribers = (subs ?? []) as { contact_handle: string }[];
 
   const recordAccepted = async (contactHandle: string, sid: string | null): Promise<void> => {
     if (sid != null) await logAcceptedSend(supabase, { sid, publisherId, contactHandle });
@@ -108,7 +124,6 @@ export async function publishBatch(
     await markSubscriberUnreachable(supabase, publisherId, contactHandle);
   };
 
-  const collage = collageUrl(urls);
   // Approved template (works out-of-session); same for every subscriber since
   // the variables don't depend on the recipient. Null → free-form fallback.
   const template = collage != null

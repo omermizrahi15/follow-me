@@ -1,4 +1,5 @@
 import { classifyFailure, describeFailure, offlineWriteCopy } from './networkError';
+import { MessageLimitError } from '../entities/MessageLimitError';
 
 import type { ConnectionStatus } from '../entities/Connectivity';
 import type { FailureCopy } from './networkError';
@@ -114,5 +115,16 @@ describe('offlineWriteCopy', () => {
 
   it('names the captive network rather than blaming the connection', () => {
     expect(offlineWriteCopy('unreachable', 'Saving your settings')?.title).toBe('This network isn’t working');
+  });
+});
+
+describe('describeFailure for a post held back by the plan', () => {
+  it('says what happened and what to do, ahead of any connection state', () => {
+    const error = new MessageLimitError({ needed: 40, remaining: 12, followers: 40 });
+    const copy = describeFailure({ error, connection: 'online', title: "Couldn't post" });
+    expect(copy.title).toBe("Your post wasn't sent");
+    expect(copy.hint).toContain('40');
+    expect(copy.hint).toContain('12');
+    expect(copy.hint).toContain('Nothing was posted');
   });
 });

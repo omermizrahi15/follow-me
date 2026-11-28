@@ -36,3 +36,5 @@ export type {
   PhotoSyncState,
 } from './publisher';
 export type { IAiUsageReader } from './aiUsage';
+export type { IPurchaseService } from './purchases';
+export type { IMessageBudget } from './messageBudget';

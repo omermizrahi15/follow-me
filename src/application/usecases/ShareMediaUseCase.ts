@@ -8,7 +8,9 @@ import type {
   INotifier,
   INotificationLogger,
   IStorageService,
+  IMessageBudget,
 } from '../../domain/interfaces';
+import { MessageLimitError } from '../../domain/entities/MessageLimitError';
 import { resolvePostingPlace } from '../services/resolvePostingPlace';
 import { mapInBatches, PHOTO_UPLOAD_BATCH_SIZE } from '../services/mapInBatches';
 import { MediaMapper } from '../mappers/MediaMapper';
@@ -84,6 +86,7 @@ export class ShareMediaUseCase {
     private readonly storage: IStorageService,
     private readonly geocoder?: IGeocoder,
     private readonly deliveryLog?: INotificationLogger,
+    private readonly messageBudget?: IMessageBudget,
   ) {}
 
   async share(input: ShareMediaInput, onProgress?: (p: ShareProgress) => void): Promise<MediaDto[]> {
@@ -91,6 +94,7 @@ export class ShareMediaUseCase {
     // Every item of one share() call carries the same postingId — the feed
     // groups on it to render the batch as a single posting.
     const postingId = `posting-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    await this.ensureMessagesLeft(input);
     let uploaded = 0;
     onProgress?.({ stage: 'uploading', done: 0, total: input.items.length });
     // The place lookup runs alongside the uploads — neither waits on the other.
@@ -196,6 +200,22 @@ export class ShareMediaUseCase {
     }));
 
     return mediaItems.map(m => MediaMapper.toDto(m));
+  }
+
+  /**
+   * Refuses the post, before any upload, when the plan lacks the messages to
+   * reach every follower (issue #252). A budget that cannot be read never blocks
+   * a post — the server enforces it again per send.
+   */
+  private async ensureMessagesLeft(input: ShareMediaInput): Promise<void> {
+    if (input.notify === false || this.messageBudget == null) return;
+    try {
+      const followers = (await this.subscriberRepo.findActiveByPublisher(input.ownerId)).length;
+      const shortfall = await this.messageBudget.shortfall(input.ownerId, followers, 1);
+      if (shortfall != null) throw new MessageLimitError(shortfall);
+    } catch (err) {
+      if (err instanceof MessageLimitError) throw err;
+    }
   }
 
   /** Delivery logging is best-effort: a broken log must never block a share. */

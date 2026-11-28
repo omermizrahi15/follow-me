@@ -14,6 +14,14 @@ import { SaveConfigUseCase } from '../application/usecases/SaveConfigUseCase';
 import { LoadConfigUseCase } from '../application/usecases/LoadConfigUseCase';
 import { SuggestPhotosUseCase } from '../application/usecases/SuggestPhotosUseCase';
 import { GetAiUsageUseCase } from '../application/usecases/GetAiUsageUseCase';
+import {
+  GetPlusOfferingUseCase,
+  PurchasePlusUseCase,
+  RestorePurchasesUseCase,
+} from '../application/usecases/PurchaseUseCases';
+import { SendPostMessageBudget } from '../infrastructure/notifiers/SendPostMessageBudget';
+import { RevenueCatPurchaseService } from '../infrastructure/purchases/RevenueCatPurchaseService';
+import { purchasesSdk } from '../infrastructure/purchases/purchasesSdk';
 import { InspectGradesUseCase } from '../application/usecases/InspectGradesUseCase';
 import { PhotoSelectionService } from '../domain/services/PhotoSelectionService';
 import { ClassificationCache } from '../infrastructure/cache/ClassificationCache';
@@ -140,6 +148,16 @@ const aiUsageReader = new ClassifyQuotaReader(
 );
 export const getAiUsage = monitored('get_ai_usage', new GetAiUsageUseCase(aiUsageReader));
 
+// Plus purchases (issue #252). With no EXPO_PUBLIC_REVENUECAT_IOS_KEY the service
+// reports itself unavailable and the paywall says so — dev and CI never touch
+// the native module.
+const purchaseService = new RevenueCatPurchaseService(purchasesSdk(), env.revenueCatIosKey);
+/** Whether the app shows only the paywall until Plus is active (EXPO_PUBLIC_REQUIRE_PLUS). */
+export const requirePlus = env.requirePlus;
+export const getPlusOffering = monitored('get_plus_offering', new GetPlusOfferingUseCase(purchaseService));
+export const purchasePlus = monitored('purchase_plus', new PurchasePlusUseCase(purchaseService));
+export const restorePurchases = monitored('restore_purchases', new RestorePurchasesUseCase(purchaseService));
+
 const notificationScheduler = new ExpoNotificationScheduler();
 // Already-sent = anything recorded in `media` for this publisher (id == asset id).
 // Ids only: this runs on every suggestion scan and every "+" top-up, and used
@@ -168,7 +186,7 @@ export const resolvePlaceForCoordinates = (coordinates: Coordinate[]): Promise<s
 // Every use case is wrapped with `monitored`: an error escaping it reaches
 // Sentry tagged `operation: <name>` (then rethrows — UI error handling is
 // untouched). Tags make "which flow broke" filterable in Sentry (issue #10).
-export const shareMedia = monitored('share_photo', new ShareMediaUseCase(mediaRepo, subscriberRepo, notifier, storageService, geocoder, deliveryLog));
+export const shareMedia = monitored('share_photo', new ShareMediaUseCase(mediaRepo, subscriberRepo, notifier, storageService, geocoder, deliveryLog, new SendPostMessageBudget(`${supabaseUrl}/functions/v1/send-post`, supabaseAnonKey)));
 export const searchSongs = monitored('search_songs', new SearchSongsUseCase(new ITunesMusicCatalog()));
 export const listFeed = monitored('list_feed', new ListFeedUseCase(mediaRepo));
 export const trashPosting = monitored('trash_posting', new TrashPostingUseCase(mediaRepo, postGalleryRepo));

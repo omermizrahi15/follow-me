@@ -24,6 +24,7 @@ import {
   whatsappSafeMediaUrl,
   TwilioSendError,
 } from '../../../src/infrastructure/notifiers/twilioClient.ts';
+import { budgetShortfall, remainingMessages } from '../_shared/messageBudget.ts';
 import { logAcceptedSend, logRejectedSend, markSubscriberUnreachable } from '../_shared/messageLog.ts';
 import { buildPostTemplate } from '../_shared/postTemplate.ts';
 import { composeAutoPostBody } from '../../../src/domain/services/notificationBody.ts';
@@ -48,16 +49,47 @@ function json(body: unknown, status = 200): Response {
 Deno.serve(async req => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
-  let body: { publisherId?: string; to?: string; mediaUrls?: string[]; place?: string; postingId?: string };
+  let body: {
+    publisherId?: string;
+    to?: string;
+    mediaUrls?: string[];
+    place?: string;
+    postingId?: string;
+    preflight?: boolean;
+    followers?: number;
+    messagesEach?: number;
+  };
   try {
     body = await req.json();
   } catch {
     return json({ error: 'Invalid JSON' }, 400);
   }
 
+  // Preflight (issue #252): would a post to `followers` people fit the month's
+  // message budget? Sends nothing. The app asks BEFORE uploading, so a post the
+  // plan cannot afford is held back whole and the publisher hears about it.
+  if (body.preflight === true) {
+    const followers = Number(body.followers);
+    const messagesEach = Number(body.messagesEach ?? 1);
+    if (!body.publisherId || !Number.isFinite(followers) || followers < 0 || !Number.isFinite(messagesEach)) {
+      return json({ error: 'publisherId and followers are required' }, 400);
+    }
+    const shortfall = budgetShortfall(await remainingMessages(supabase, body.publisherId), followers, messagesEach);
+    return shortfall == null ? json({ ok: true }) : json({ reason: 'plan_limit', ...shortfall }, 429);
+  }
+
   const validation = validateSendPost(body);
   if (!validation.ok) return json({ error: validation.error }, 400);
   const { publisherId, to, mediaUrls, place, postingId } = validation.value;
+
+  // The month's message budget (issue #252): refuse BEFORE anything is spent.
+  // Costs one message for a collage, one per photo otherwise. The app can offer
+  // the upgrade off the `plan_limit` reason.
+  const remaining = await remainingMessages(supabase, publisherId);
+  const cost = collageUrl(mediaUrls) != null ? 1 : mediaUrls.length;
+  if (remaining != null && remaining < cost) {
+    return json({ error: 'Monthly message limit reached', reason: 'plan_limit' }, 429);
+  }
 
   const { name, phone } = await publisherIdentity(supabase, publisherId);
   // One posts row per batch (the id is a hash of publisher + urls), so the

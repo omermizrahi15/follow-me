@@ -1,5 +1,7 @@
 import { ShareMediaUseCase } from './ShareMediaUseCase';
 import { PHOTO_UPLOAD_BATCH_SIZE } from '../services/mapInBatches';
+import { MessageLimitError } from '../../domain/entities/MessageLimitError';
+import type { IMessageBudget } from '../../domain/interfaces';
 import { Subscriber } from '../../domain/entities/Subscriber';
 import type { Media } from '../../domain/entities/Media';
 import {
@@ -724,5 +726,59 @@ describe('ShareMediaUseCase — upload concurrency (issue #197)', () => {
     await outcome;
 
     expect(storage.started).toBeLessThan(twelve.length);
+  });
+});
+
+describe('ShareMediaUseCase — the plan has too few messages left (issue #252)', () => {
+  function sutWithBudget(budget: IMessageBudget): {
+    useCase: ShareMediaUseCase;
+    mediaRepo: InMemoryMediaRepository;
+    notifier: InMemoryNotifier;
+    storage: InMemoryStorageService;
+  } {
+    const mediaRepo = new InMemoryMediaRepository();
+    const subscriberRepo = new InMemorySubscriberRepository();
+    void subscriberRepo.save(makeSubscriber('s1', 'owner-1'));
+    void subscriberRepo.save(makeSubscriber('s2', 'owner-1'));
+    const notifier = new InMemoryNotifier();
+    const storage = new InMemoryStorageService();
+    const useCase = new ShareMediaUseCase(
+      mediaRepo, subscriberRepo, notifier, storage, undefined, undefined, budget,
+    );
+    return { useCase, mediaRepo, notifier, storage };
+  }
+
+  it('asks about every active follower, before anything is uploaded', async () => {
+    const shortfall = jest.fn().mockResolvedValue(null);
+    const { useCase } = sutWithBudget({ shortfall });
+    await useCase.share({ ownerId: 'owner-1', items: singleItem });
+    expect(shortfall).toHaveBeenCalledWith('owner-1', 2, 1);
+  });
+
+  it('refuses the whole post when it will not fit: nothing uploaded, saved or sent', async () => {
+    const shortfall = { needed: 2, remaining: 1, followers: 2 };
+    const budget: IMessageBudget = { shortfall: jest.fn().mockResolvedValue(shortfall) };
+    const { useCase, mediaRepo, notifier, storage } = sutWithBudget(budget);
+    const upload = jest.spyOn(storage, 'upload');
+
+    await expect(useCase.share({ ownerId: 'owner-1', items: singleItem })).rejects.toBeInstanceOf(MessageLimitError);
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(await mediaRepo.findByOwner('owner-1', { limit: 10 })).toHaveLength(0);
+    expect(notifier.sent).toHaveLength(0);
+  });
+
+  it('does not ask for a silent posting (nobody is messaged)', async () => {
+    const shortfall = jest.fn().mockResolvedValue({ needed: 9, remaining: 0, followers: 9 });
+    const { useCase } = sutWithBudget({ shortfall });
+    await expect(useCase.share({ ownerId: 'owner-1', items: singleItem, notify: false })).resolves.toHaveLength(1);
+    expect(shortfall).not.toHaveBeenCalled();
+  });
+
+  it('a budget that cannot be read never blocks a post', async () => {
+    const budget: IMessageBudget = { shortfall: jest.fn().mockRejectedValue(new Error('offline')) };
+    const { useCase, notifier } = sutWithBudget(budget);
+    await expect(useCase.share({ ownerId: 'owner-1', items: singleItem })).resolves.toHaveLength(1);
+    expect(notifier.sent).toHaveLength(2);
   });
 });
